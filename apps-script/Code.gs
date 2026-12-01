@@ -114,10 +114,18 @@ function leerEscala() {
 function leerReservas() {
   const sh = SpreadsheetApp.getActive().getSheetByName(HOJA_RES);
   if (!sh || sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, COLS.length).getDisplayValues().map((r, i) => ({
-    fila: i + 2, codigo: r[0], estado: String(r[1]).trim().toLowerCase(), tipo: r[2],
-    inicio: r[3], fin: r[4], vence: r[7],
+  // getValues: Sheets puede convertir "2027-03-15 03:00" en fecha; normFecha lo vuelve a texto comparable
+  return sh.getRange(2, 1, sh.getLastRow() - 1, COLS.length).getValues().map((r, i) => ({
+    fila: i + 2, codigo: String(r[0]).trim(), estado: String(r[1]).trim().toLowerCase(), tipo: String(r[2]),
+    inicio: normFecha(r[3]), fin: normFecha(r[4]), vence: normFecha(r[7]),
   })).filter(r => r.codigo);
+}
+
+function normFecha(v) {
+  if (v instanceof Date) return Utilities.formatDate(v, TZ, 'yyyy-MM-dd HH:mm');
+  const m = String(v).trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})[ T]+(\d{1,2}):(\d{2})/);
+  const p = x => ('0' + x).slice(-2);
+  return m ? `${m[1]}-${p(m[2])}-${p(m[3])} ${p(m[4])}:${m[5]}` : String(v).trim();
 }
 
 const activa = (r, ahora) => r.estado === 'confirmada' || (r.estado === 'pendiente' && r.vence > ahora);
@@ -223,8 +231,10 @@ function doPost(e) {
     let codigo; do { codigo = 'C-' + Math.floor(1000 + Math.random() * 9000); } while (usados.has(codigo));
     const vence = deMs(aMs(ahora) + cfg.horasRetencion * 3600e3);
     const tipoTxt = { hora: 'Por hora', dia: 'Por día', mes: 'Por mes' }[b.tipo];
-    fila = [codigo, 'pendiente', tipoTxt, inicio, fin, p.total, p.detalle, vence, ahora,
-      datos.nombre, datos.dni, datos.tel, datos.email, datos.patente, datos.vehiculo, datos.color, datos.notas];
+    // el apóstrofo obliga a Sheets a guardarlo como texto (sin convertir fechas ni perder ceros del DNI/teléfono)
+    const tx = s => (s === '' || String(s).startsWith("'")) ? s : "'" + s;
+    fila = [codigo, 'pendiente', tipoTxt, tx(inicio), tx(fin), p.total, p.detalle, tx(vence), tx(ahora),
+      datos.nombre, tx(datos.dni), tx(datos.tel), datos.email, datos.patente, datos.vehiculo, datos.color, datos.notas];
     sh.appendRow(fila);
     SpreadsheetApp.flush();
     var resp = { ok: true, codigo, tipo: b.tipo, inicio, fin, monto: p.total, detalle: p.detalle, vence };

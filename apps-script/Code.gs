@@ -8,6 +8,13 @@
  *
  * Publicar: Implementar > Nueva implementación > Aplicación web,
  * Ejecutar como: Yo · Quién tiene acceso: Cualquier usuario.
+ *
+ * Seguridad:
+ *  - @OnlyCurrentDoc: el script solo puede tocar ESTA planilla, no el resto de tu Drive.
+ *  - La página pública nunca recibe datos personales: solo los horarios ocupados.
+ *  - Límites contra reservas falsas: pocas pendientes por persona, tope general y freno por minuto.
+ *
+ * @OnlyCurrentDoc
  */
 
 const TZ = 'America/Argentina/Buenos_Aires';
@@ -33,6 +40,13 @@ const CFG_DEFAULT = [
   ['avisarPorMail', 'SI', 'SI = te llega un mail con cada reserva nueva'],
 ];
 const ESCALA_DEFAULT = [[1, 9000], [4, 8000], [8, 7000], [15, 6000]];
+const LIMITES = {
+  pendientesPorPersona: 2,   // reservas sin pagar a la vez con el mismo DNI, teléfono o patente
+  pendientesTotales: 15,     // reservas sin pagar a la vez en toda la cochera
+  reservasPor10Min: 8,       // freno general ante envíos masivos
+  diasAnticipacion: 365,     // hasta cuándo se puede reservar
+  tamanoPedido: 4000,        // caracteres máximos del pedido
+};
 
 /* ---------------- menú y preparación ---------------- */
 
@@ -118,6 +132,7 @@ function leerReservas() {
   return sh.getRange(2, 1, sh.getLastRow() - 1, COLS.length).getValues().map((r, i) => ({
     fila: i + 2, codigo: String(r[0]).trim(), estado: String(r[1]).trim().toLowerCase(), tipo: String(r[2]),
     inicio: normFecha(r[3]), fin: normFecha(r[4]), vence: normFecha(r[7]),
+    dni: soloDigitos(r[10]), tel: soloDigitos(r[11]), patente: normPatente(r[13]),
   })).filter(r => r.codigo);
 }
 
@@ -126,6 +141,14 @@ function normFecha(v) {
   const m = String(v).trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})[ T]+(\d{1,2}):(\d{2})/);
   const p = x => ('0' + x).slice(-2);
   return m ? `${m[1]}-${p(m[2])}-${p(m[3])} ${p(m[4])}:${m[5]}` : String(v).trim();
+}
+
+const soloDigitos = v => String(v == null ? '' : v).replace(/\D/g, '');
+const normPatente = v => String(v == null ? '' : v).toUpperCase().replace(/[^A-Z0-9]/g, '');
+function fechaReal(s) { // "2027-02-31" no existe: se rechaza
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(aMs(s));
+  return deMs(+d).slice(0, 10) === s;
 }
 
 const activa = (r, ahora) => r.estado === 'confirmada' || (r.estado === 'pendiente' && r.vence > ahora);
@@ -163,7 +186,15 @@ function calcular(tipo, n, cfg, escala) {
 
 function json(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 
+// Nunca devolver el detalle de un error interno a la página pública.
 function doGet() {
+  try { return estado_(); } catch (err) { console.error(err); return json({ ok: false, error: 'No se pudo leer la disponibilidad.' }); }
+}
+function doPost(e) {
+  try { return reservar_(e); } catch (err) { console.error(err); return json({ ok: false, error: 'No se pudo guardar la reserva. Probá de nuevo.' }); }
+}
+
+function estado_() {
   const cfg = leerConfig(), ahora = ahoraTxt();
   const pub = {};
   ['nombre', 'direccion', 'precioHora', 'topeDiario', 'precioMes', 'mpLink', 'alias', 'cbu', 'titular', 'whatsapp', 'horasRetencion', 'porteria']
@@ -178,9 +209,12 @@ function limpiar(v, max) {
   return s;
 }
 
-function doPost(e) {
+function reservar_(e) {
+  const crudo = e && e.postData && e.postData.contents || '';
+  if (!crudo || crudo.length > LIMITES.tamanoPedido) return json({ ok: false, error: 'Pedido inválido.' });
   let b;
-  try { b = JSON.parse(e.postData.contents); } catch (err) { return json({ ok: false, error: 'Pedido inválido.' }); }
+  try { b = JSON.parse(crudo); } catch (err) { return json({ ok: false, error: 'Pedido inválido.' }); }
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return json({ ok: false, error: 'Pedido inválido.' });
   if (b.web) return json({ ok: false, error: 'Pedido inválido.' }); // trampa para bots
 
   const d = b.datos || {};
@@ -189,11 +223,16 @@ function doPost(e) {
     patente: limpiar(d.patente, 15).toUpperCase(), vehiculo: limpiar(d.vehiculo), color: limpiar(d.color, 40), notas: limpiar(d.notas, 400),
   };
   for (const k of ['nombre', 'dni', 'tel', 'patente', 'vehiculo']) if (!datos[k]) return json({ ok: false, error: 'Faltan datos para portería.' });
+  if (!/^\d{6,10}$/.test(soloDigitos(datos.dni)) || /[^\d .\-]/.test(datos.dni)) return json({ ok: false, error: 'Revisá el DNI: solo números.' });
+  if (!/^\+?[\d\s().\-]{8,30}$/.test(datos.tel.replace(/^'/, '')) || soloDigitos(datos.tel).length < 8) return json({ ok: false, error: 'Revisá el teléfono.' });
+  if (datos.email && !/^[^\s@<>"']+@[^\s@<>"']+\.[a-z]{2,}$/i.test(datos.email)) return json({ ok: false, error: 'Revisá el email.' });
+  if (!/^[A-Z0-9]{5,10}$/.test(normPatente(datos.patente)) || /[^A-Z0-9 \-]/.test(datos.patente)) return json({ ok: false, error: 'Revisá la patente: solo letras y números.' });
   if (b.acepto !== true) return json({ ok: false, error: 'Falta aceptar que la reserva queda pendiente hasta el pago.' });
 
   const fecha = String(b.fecha || '');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return json({ ok: false, error: 'Fecha inválida.' });
+  if (!fechaReal(fecha)) return json({ ok: false, error: 'Fecha inválida.' });
   const ahora = ahoraTxt(), hoy = ahora.slice(0, 10);
+  if (aMs(fecha) > aMs(hoy) + LIMITES.diasAnticipacion * 864e5) return json({ ok: false, error: `Se puede reservar hasta ${LIMITES.diasAnticipacion} días antes.` });
   let inicio, fin, n;
   if (b.tipo === 'hora') {
     const h = Math.floor(Number(b.hora)); n = Math.floor(Number(b.horas));
@@ -202,7 +241,7 @@ function doPost(e) {
     if (aMs(inicio) + 3600e3 <= aMs(ahora)) return json({ ok: false, error: 'Ese horario ya pasó.' });
   } else if (b.tipo === 'dia') {
     const hasta = String(b.fechaFin || fecha);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(hasta) || hasta < fecha) return json({ ok: false, error: 'Fechas inválidas.' });
+    if (!fechaReal(hasta) || hasta < fecha) return json({ ok: false, error: 'Fechas inválidas.' });
     inicio = `${fecha} 00:00`; fin = deMs(aMs(`${hasta} 00:00`) + 864e5);
     n = Math.round((aMs(fin) - aMs(inicio)) / 864e5);
     if (n > 90) return json({ ok: false, error: 'Para más de 90 días usá el alquiler por mes.' });
@@ -227,6 +266,19 @@ function doPost(e) {
       .forEach(r => sh.getRange(r.fila, 2).setValue('vencida'));
     const choque = lista.find(r => activa(r, ahora) && r.inicio < fin && r.fin > inicio);
     if (choque) return json({ ok: false, error: 'Esas fechas se acaban de ocupar. Elegí otras.', choque: true });
+
+    // límites contra reservas falsas que bloqueen el calendario
+    const pendientes = lista.filter(r => r.estado === 'pendiente' && r.vence > ahora);
+    const dni = soloDigitos(datos.dni), tel = soloDigitos(datos.tel), pat = normPatente(datos.patente);
+    const mias = pendientes.filter(r => r.dni === dni || r.tel === tel || r.patente === pat).length;
+    if (mias >= LIMITES.pendientesPorPersona)
+      return json({ ok: false, error: `Ya tenés ${mias} reservas sin pagar. Pagá o esperá a que venzan antes de hacer otra.` });
+    if (pendientes.length >= LIMITES.pendientesTotales)
+      return json({ ok: false, error: 'Hay demasiadas reservas sin pagar. Escribile al dueño por WhatsApp.' });
+    const cache = CacheService.getScriptCache(), clave = 'res_' + Math.floor(Date.now() / 6e5);
+    const recientes = Number(cache.get(clave) || 0);
+    if (recientes >= LIMITES.reservasPor10Min) return json({ ok: false, error: 'Hay muchas reservas en este momento. Probá de nuevo en unos minutos.' });
+    cache.put(clave, String(recientes + 1), 900);
     const usados = new Set(lista.map(r => r.codigo));
     let codigo; do { codigo = 'C-' + Math.floor(1000 + Math.random() * 9000); } while (usados.has(codigo));
     const vence = deMs(aMs(ahora) + cfg.horasRetencion * 3600e3);

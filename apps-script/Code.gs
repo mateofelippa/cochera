@@ -423,17 +423,17 @@ const PANEL_HTML = `<!doctype html><html lang="es"><head><meta charset="utf-8">
 :root{--bg:#eef1f5;--s:#fff;--s2:#f4f6f9;--line:#d8dde5;--fg:#152030;--mu:#5a6575;--ac:#1c5cc0;--acs:#e2ebf9;--warn:#9a5b00;--warns:#fdefd3;--ok:#18733f;--oks:#dcf2e4;--bad:#b0232b;--bads:#fae2e3;color-scheme:light}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 Barlow,system-ui,sans-serif}
 .wrap{max-width:1040px;margin:0 auto;padding:12px}
-header{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin:2px 2px 12px}
+header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 10px;margin:2px 2px 12px}
 h1,h2{font-family:"Barlow Semi Condensed",system-ui,sans-serif;margin:0}h1{font-size:22px}h2{font-size:18px;margin-bottom:10px}
 header a{color:var(--ac);font-weight:500}
 .grid{display:grid;gap:12px}@media(min-width:820px){.grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}}
 .card{background:var(--s);border:1px solid var(--line);border-radius:8px;padding:14px}
-.seg{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:10px}
+.seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:10px}
 .seg button{font:inherit;font-weight:600;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--s2);color:var(--fg);cursor:pointer}
 .seg button[aria-pressed=true]{background:var(--acs);border-color:var(--ac);color:var(--ac)}
-.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-label.f{display:flex;flex-direction:column;gap:3px;font-size:13px;color:var(--mu);margin-bottom:10px}
-label.f input,label.f select,label.f textarea{font:inherit;color:var(--fg);padding:7px 8px;border:1px solid var(--line);border-radius:6px;background:var(--s);width:100%}
+.row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 10px}@media(max-width:380px){.row{grid-template-columns:minmax(0,1fr)}}
+label.f{display:flex;flex-direction:column;gap:3px;font-size:13px;color:var(--mu);margin-bottom:10px;min-width:0}
+label.f input,label.f select,label.f textarea{font:inherit;color:var(--fg);padding:7px 8px;border:1px solid var(--line);border-radius:6px;background:var(--s);width:100%;min-width:0}
 textarea{min-height:56px;resize:vertical}
 .opts{display:flex;flex-wrap:wrap;gap:6px 16px;margin:2px 0 10px}.opts label{display:flex;gap:6px;align-items:center}
 .btn{font:inherit;font-weight:600;border-radius:6px;padding:9px 14px;border:1px solid var(--line);background:var(--s);color:var(--fg);cursor:pointer}
@@ -441,7 +441,8 @@ textarea{min-height:56px;resize:vertical}
 .btn.sm{padding:4px 10px;font-size:13px}
 .msg{border-radius:6px;padding:8px 10px;margin-top:10px}.msg.ok{background:var(--oks);color:var(--ok)}.msg.err{background:var(--bads);color:var(--bad)}
 .hint{color:var(--mu);font-size:13px}
-.item{border-top:1px solid var(--line);padding:9px 0;display:grid;grid-template-columns:1fr auto;gap:4px 10px}.item:first-child{border-top:0}
+.btn.sm.danger{background:var(--bads);border-color:var(--bad);color:var(--bad)}
+.item{border-top:1px solid var(--line);padding:9px 0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px}.item:first-child{border-top:0}
 .item .t{font-weight:600}.item .d{color:var(--mu);font-size:13px}.item .acts{display:flex;gap:6px;align-items:start}
 .pill{display:inline-block;border-radius:99px;padding:0 8px;font-size:12px;font-weight:600;margin-left:6px}
 .pill.confirmada{background:var(--oks);color:var(--ok)}.pill.pendiente{background:var(--warns);color:var(--warn)}
@@ -478,6 +479,7 @@ textarea{min-height:56px;resize:vertical}
 </section>
 <section class="card">
   <h2>Próximas reservas</h2>
+  <div id="lista-msg"></div>
   <div id="lista" class="hint">Cargando…</div>
 </section>
 </div></div>
@@ -516,15 +518,23 @@ function cargar(){
       info.appendChild(t); info.appendChild(d); it.appendChild(info);
       var acts = document.createElement('div'); acts.className = 'acts';
       if (x.estado === 'pendiente') acts.appendChild(boton('Confirmar', function(){ estado(x.codigo, 'confirmada'); }));
-      acts.appendChild(boton('Cancelar', function(){ if (confirm('¿Cancelar la reserva ' + x.codigo + '? Las fechas quedan libres.')) estado(x.codigo, 'cancelada'); }));
+      // Google bloquea confirm() en estas páginas: se confirma con un segundo toque
+      acts.appendChild(boton('Cancelar', function(){
+        if (this.dataset.seguro){ this.disabled = true; estado(x.codigo, 'cancelada'); return; }
+        this.dataset.seguro = '1'; this.textContent = '¿Seguro? Tocá de nuevo'; this.className = 'btn sm danger';
+        var b = this; setTimeout(function(){ if (!b.disabled){ delete b.dataset.seguro; b.textContent = 'Cancelar'; b.className = 'btn sm'; } }, 4000);
+      }));
       it.appendChild(acts); L.appendChild(it);
     });
   }).withFailureHandler(function(e){ aviso($('lista'), e.message, false); }).panelDatos();
 }
 function boton(txt, fn){ var b = document.createElement('button'); b.type = 'button'; b.className = 'btn sm'; b.textContent = txt; b.onclick = fn; return b; }
 function estado(codigo, est){
-  google.script.run.withSuccessHandler(function(r){ if (!r.ok) alert(r.error); cargar(); })
-    .withFailureHandler(function(e){ alert(e.message); }).panelEstado(codigo, est);
+  var M = $('lista-msg');
+  google.script.run.withSuccessHandler(function(r){
+    if (!r.ok) aviso(M, r.error, false); else aviso(M, 'Reserva ' + codigo + (est === 'cancelada' ? ' cancelada: las fechas quedaron libres.' : ' confirmada.'), true);
+    cargar();
+  }).withFailureHandler(function(e){ aviso(M, e.message, false); cargar(); }).panelEstado(codigo, est);
 }
 $('seg').onclick = function(e){ var b = e.target.closest('button[data-t]'); if (!b) return; tipo = b.dataset.t; mostrar(); };
 $('reservar').onclick = function(){
